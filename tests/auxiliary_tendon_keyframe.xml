@@ -1,0 +1,7 @@
+<mujoco model="auxiliary_tendon_keyframe">
+  <include file="auxiliary_tendon.xml"/>
+  <keyframe>
+    <!-- root(7) joint servo(2) motor(2) opposed(2) unsupported filtered. The servo tendon is 0.01 long. -->
+    <key name="scene_init" qpos="0 0 1 1 0 0 0  0  0.03 -0.01  0.02 0  0.01 -0.01  0  0"/>
+  </keyframe>
+</mujoco>

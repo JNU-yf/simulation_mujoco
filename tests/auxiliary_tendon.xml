@@ -1,0 +1,108 @@
+<mujoco model="auxiliary_tendon">
+  <compiler angle="radian"/>
+  <option gravity="0 0 0"/>
+  <worldbody>
+    <body name="base" pos="0 0 1">
+      <freejoint name="root"/>
+      <geom type="box" size="0.15 0.15 0.15" mass="30"/>
+      <body name="link" pos="0 0.25 0">
+        <joint name="joint" type="hinge" axis="0 1 0" damping="0.05" armature="0.01"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.5"/>
+        <!-- One actuator moves both fingers of each gripper through the average of their joints. -->
+        <body name="servo_left" pos="0 0.05 -0.25">
+          <joint name="servo_left" type="slide" axis="0 1 0" range="-0.06 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <body name="servo_right" pos="0 -0.05 -0.25">
+          <joint name="servo_right" type="slide" axis="0 -1 0" range="-0.06 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <body name="motor_left" pos="0.1 0.05 -0.25">
+          <joint name="motor_left" type="slide" axis="0 1 0" range="-0.06 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <body name="motor_right" pos="0.1 -0.05 -0.25">
+          <joint name="motor_right" type="slide" axis="0 -1 0" range="-0.06 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <!-- These fingers cannot share one position other than zero. -->
+        <body name="opposed_left" pos="0.2 0.05 -0.25">
+          <joint name="opposed_left" type="slide" axis="0 1 0" range="0 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <body name="opposed_right" pos="0.2 -0.05 -0.25">
+          <joint name="opposed_right" type="slide" axis="0 1 0" range="-0.06 0" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <!-- Kept apart, because its actuators also apply force when nothing commands them. -->
+        <body name="unsupported" pos="0.3 0 -0.25">
+          <joint name="unsupported" type="slide" axis="0 1 0" range="-0.06 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+        <body name="filtered" pos="0.4 0 -0.25">
+          <joint name="filtered" type="slide" axis="0 1 0" range="-0.06 0.06" damping="2"/>
+          <geom type="box" size="0.01 0.01 0.02" mass="0.05" contype="0" conaffinity="0"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="servo">
+      <joint joint="servo_left" coef="0.5"/>
+      <joint joint="servo_right" coef="0.5"/>
+    </fixed>
+    <fixed name="motor">
+      <joint joint="motor_left" coef="0.5"/>
+      <joint joint="motor_right" coef="0.5"/>
+    </fixed>
+    <fixed name="difference">
+      <joint joint="servo_left" coef="1"/>
+      <joint joint="servo_right" coef="-1"/>
+    </fixed>
+    <fixed name="opposed">
+      <joint joint="opposed_left" coef="0.5"/>
+      <joint joint="opposed_right" coef="0.5"/>
+    </fixed>
+    <!-- MuJoCo adds the coefficients of a joint that is listed twice. -->
+    <fixed name="repeated">
+      <joint joint="servo_left" coef="1"/>
+      <joint joint="servo_right" coef="1"/>
+      <joint joint="servo_left" coef="2"/>
+    </fixed>
+    <fixed name="unsupported">
+      <joint joint="unsupported" coef="1"/>
+    </fixed>
+    <!-- Tighter than the limits of its joint. -->
+    <fixed name="bounded" range="-0.02 0.02">
+      <joint joint="unsupported" coef="1"/>
+    </fixed>
+    <fixed name="filtered">
+      <joint joint="filtered" coef="1"/>
+    </fixed>
+    <fixed name="overlap">
+      <joint joint="servo_left" coef="0.5"/>
+      <joint joint="motor_left" coef="0.5"/>
+    </fixed>
+    <fixed name="body">
+      <joint joint="joint" coef="0.5"/>
+      <joint joint="motor_right" coef="0.5"/>
+    </fixed>
+  </tendon>
+  <actuator>
+    <motor name="joint" joint="joint"/>
+    <position name="servo" tendon="servo" kp="1200" kv="16"/>
+    <motor name="motor" tendon="motor"/>
+    <motor name="difference" tendon="difference"/>
+    <motor name="opposed" tendon="opposed"/>
+    <motor name="repeated" tendon="repeated"/>
+    <motor name="geared" tendon="servo" gear="2"/>
+    <velocity name="velocity" tendon="unsupported" kv="16"/>
+    <intvelocity name="intvelocity" tendon="unsupported" kp="1200" actrange="-0.06 0.06"/>
+    <general name="reversed" tendon="unsupported" gainprm="-1"/>
+    <general name="biased" tendon="unsupported" gainprm="10" biastype="affine" biasprm="1 -10 0"/>
+    <position name="filtered" tendon="filtered" kp="1200" kv="16" timeconst="0.02"/>
+    <motor name="bounded" tendon="bounded"/>
+    <motor name="overlap" tendon="overlap"/>
+    <motor name="body" tendon="body"/>
+  </actuator>
+</mujoco>

@@ -25,6 +25,32 @@ bool SameValues(const mjtNum *a, const mjtNum *b, int n) {
     return std::equal(a, a + n, b);
 }
 
+// Compare a driven tendon by definition: equal ids can refer to different joints or coefficients.
+bool SameTendon(const mjModel *a, const mjModel *b, int id) {
+    if (a->tendon_num[id] != b->tendon_num[id] || a->tendon_limited[id] != b->tendon_limited[id] ||
+        a->tendon_actfrclimited[id] != b->tendon_actfrclimited[id] ||
+        a->tendon_margin[id] != b->tendon_margin[id] ||
+        a->tendon_stiffness[id] != b->tendon_stiffness[id] ||
+        a->tendon_damping[id] != b->tendon_damping[id] ||
+        a->tendon_armature[id] != b->tendon_armature[id] ||
+        a->tendon_frictionloss[id] != b->tendon_frictionloss[id] ||
+        !SameValues(a->tendon_range + 2*id, b->tendon_range + 2*id, 2) ||
+        !SameValues(a->tendon_actfrcrange + 2*id, b->tendon_actfrcrange + 2*id, 2) ||
+        !SameValues(a->tendon_lengthspring + 2*id, b->tendon_lengthspring + 2*id, 2) ||
+        !SameValues(a->tendon_solref_lim + mjNREF*id, b->tendon_solref_lim + mjNREF*id, mjNREF) ||
+        !SameValues(a->tendon_solimp_lim + mjNIMP*id, b->tendon_solimp_lim + mjNIMP*id, mjNIMP) ||
+        !SameValues(a->tendon_solref_fri + mjNREF*id, b->tendon_solref_fri + mjNREF*id, mjNREF) ||
+        !SameValues(a->tendon_solimp_fri + mjNIMP*id, b->tendon_solimp_fri + mjNIMP*id, mjNIMP)) return false;
+    for (int k = 0; k < a->tendon_num[id]; ++k) {
+        const int i = a->tendon_adr[id] + k, j = b->tendon_adr[id] + k;
+        if (a->wrap_type[i] != b->wrap_type[j]) return false;
+        // Sites and geoms of a spatial tendon may be numbered differently in the two maps.
+        if (a->wrap_type[i] == mjWRAP_JOINT &&
+            (a->wrap_objid[i] != b->wrap_objid[j] || a->wrap_prm[i] != b->wrap_prm[j])) return false;
+    }
+    return true;
+}
+
 // Number moving bodies and their ancestors in tree order, ignoring static scenery.
 struct RobotBodies {
     explicit RobotBodies(const mjModel *m, int root = -1) : index(m->nbody, -1) {
@@ -156,6 +182,7 @@ bool SceneBundle::Transfer(const mjModel *old, mjData *state, bool movable_scene
                 old->actuator_trntype[i] != model->actuator_trntype[i] ||
                 old->actuator_trnid[2*i] != model->actuator_trnid[2*i] ||
                 old->actuator_trnid[2*i+1] != model->actuator_trnid[2*i+1] ||
+                (old->actuator_trntype[i] == mjTRN_TENDON && !SameTendon(old, model, old->actuator_trnid[2*i])) ||
                 old->actuator_actadr[i] != model->actuator_actadr[i] ||
                 old->actuator_actnum[i] != model->actuator_actnum[i] ||
                 old->actuator_actearly[i] != model->actuator_actearly[i] ||

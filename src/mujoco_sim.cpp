@@ -29,6 +29,7 @@
 #include <exception>
 #include <filesystem>  // NOLINT(build/c++17)
 #include <iostream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -143,10 +144,15 @@ public:
     // 身体关节在 qpos / qvel 中的位置，按执行器的传动关节解析，不要求连续
     std::vector<int> joint_qpos_adr_;
     std::vector<int> joint_dof_adr_;
-    // 附属执行器：模型不含时三个数组为空
+    // 附属执行器传动的一个关节。关节传动只有一项且系数为 1，固定 tendon 按各关节系数求和
+    struct AuxiliaryJoint {
+        int qpos_adr, dof_adr;
+        double coef;
+        double reset_pos;  // 重置时的关节位置，使执行器位置等于 default_pos
+    };
+    // 附属执行器：模型不含时两个数组为空
     std::vector<int> aux_actuator_;
-    std::vector<int> aux_qpos_adr_;
-    std::vector<int> aux_dof_adr_;
+    std::vector<std::vector<AuxiliaryJoint>> aux_joints_;
     std::vector<double> aux_target_;
     // The two tools share a wrist. Preserve the compiled body tree, solver state,
     // controller mapping and scene time when switching their shapes.
@@ -638,12 +644,93 @@ public:
             << " robot_mass=" << RobotMass() << " t=" << data->time << std::endl;
     }
 
+    // 执行器经关节或固定 tendon 传动的关节；其他传动方式或 gear 不为 1 的 tendon 返回空
+    std::vector<AuxiliaryJoint> AuxiliaryTransmission(int actuator) const {
+        const int target = model->actuator_trnid[2 * actuator];
+        if (model->actuator_trntype[actuator] == mjTRN_JOINT) {
+            return {{model->jnt_qposadr[target], model->jnt_dofadr[target], 1.0, 0.0}};
+        }
+        if (model->actuator_trntype[actuator] != mjTRN_TENDON || model->actuator_gear[6 * actuator] != 1.0) return {};
+        std::vector<AuxiliaryJoint> joints;
+        const int begin = model->tendon_adr[target];
+        for (int i = begin; i < begin + model->tendon_num[target]; i++) {
+            if (model->wrap_type[i] != mjWRAP_JOINT) return {};
+            const int joint = model->wrap_objid[i];
+            // 同一关节可以在 tendon 中多次出现，系数相加
+            const auto listed = std::find_if(joints.begin(), joints.end(),
+                [&](const auto &item) { return item.qpos_adr == model->jnt_qposadr[joint]; });
+            if (listed != joints.end()) {
+                listed->coef += model->wrap_prm[i];
+            } else {
+                joints.push_back({model->jnt_qposadr[joint], model->jnt_dofadr[joint], model->wrap_prm[i], 0.0});
+            }
+        }
+        return joints;
+    }
+
+    // 重置的起点：scene_init 关键帧，没有时为模型的 qpos0
+    const mjtNum *InitialQpos() const {
+        return scene_key_ >= 0 ? model->key_qpos + scene_key_ * model->nq : model->qpos0;
+    }
+
+    // 求 tendon 长度等于 length 的关节位置：从 InitialQpos() 沿系数方向移动，先到限位的关节停在限位上，
+    // 其余关节补足长度。限位内达不到该长度时返回 false
+    bool SolveTendonReset(double length, std::vector<AuxiliaryJoint> *joints) const {
+        const mjtNum *initial = InitialQpos();
+        std::vector<std::pair<double, double>> range;
+        std::vector<bool> moving;
+        for (auto &joint : *joints) {
+            const int id = model->dof_jntid[joint.dof_adr];
+            const bool limited = model->jnt_limited[id];
+            range.emplace_back(limited ? model->jnt_range[2 * id] : -std::numeric_limits<double>::infinity(),
+                limited ? model->jnt_range[2 * id + 1] : std::numeric_limits<double>::infinity());
+            joint.reset_pos = std::clamp(initial[joint.qpos_adr], range.back().first, range.back().second);
+            length -= joint.coef * joint.reset_pos;
+            moving.push_back(joint.coef != 0.0);
+        }
+        while (std::find(moving.begin(), moving.end(), true) != moving.end()) {
+            double norm = 0.0;
+            for (size_t i = 0; i < joints->size(); i++) {
+                if (moving[i]) norm += (*joints)[i].coef * (*joints)[i].coef;
+            }
+            const double scale = length / norm;
+            bool stopped = false;
+            for (size_t i = 0; i < joints->size(); i++) {
+                auto &joint = (*joints)[i];
+                const double wanted = joint.reset_pos + scale * joint.coef;
+                if (!moving[i] || (wanted >= range[i].first && wanted <= range[i].second)) continue;
+                const double limit = wanted < range[i].first ? range[i].first : range[i].second;
+                length -= joint.coef * (limit - joint.reset_pos);
+                joint.reset_pos = limit;
+                moving[i] = false;
+                stopped = true;
+            }
+            if (stopped) continue;
+            for (size_t i = 0; i < joints->size(); i++) {
+                if (moving[i]) (*joints)[i].reset_pos += scale * (*joints)[i].coef;
+            }
+            return std::isfinite(scale);
+        }
+        return std::abs(length) < 1e-9;
+    }
+
+    double AuxiliaryPosition(size_t index) const {
+        double value = 0.0;
+        for (const auto &joint : aux_joints_[index]) value += joint.coef * data->qpos[joint.qpos_adr];
+        return value;
+    }
+
+    double AuxiliaryVelocity(size_t index) const {
+        double value = 0.0;
+        for (const auto &joint : aux_joints_[index]) value += joint.coef * data->qvel[joint.dof_adr];
+        return value;
+    }
+
     void ResolveAuxiliary() {
         auto &aux = config.auxiliary;
         const size_t count = aux.names.size();
         aux_actuator_.clear();
-        aux_qpos_adr_.clear();
-        aux_dof_adr_.clear();
+        aux_joints_.clear();
         aux_target_.clear();
         if (count == 0) {
             return;
@@ -673,14 +760,44 @@ public:
             throw std::runtime_error("[MuJoCo] 模型缺少附属执行器: " + missing);
         }
         for (size_t i = 0; i < count; i++) {
-            if (ids[i] < config.num_dof || model->actuator_trntype[ids[i]] != mjTRN_JOINT) {
-                throw std::runtime_error("[MuJoCo] 附属执行器须排在身体执行器之后并采用关节传动: " +
+            auto joints = AuxiliaryTransmission(ids[i]);
+            if (ids[i] < config.num_dof || joints.empty()) {
+                throw std::runtime_error("[MuJoCo] 附属执行器须排在身体执行器之后并采用关节传动或 gear 为 1 的"
+                    "固定 tendon 传动: " + aux.names[i]);
+            }
+            const bool on_tendon = model->actuator_trntype[ids[i]] == mjTRN_TENDON;
+            const int tendon = on_tendon ? model->actuator_trnid[2 * ids[i]] : -1;
+            const bool unit_motor = IsMotor(ids[i]) && model->actuator_gainprm[mjNGAIN * ids[i]] == 1.0;
+            if (tendon >= 0 && !IsPositionServo(ids[i]) && !unit_motor) {
+                throw std::runtime_error("[MuJoCo] tendon 传动的附属执行器须为 position 或增益为 1 的 motor: " +
                     aux.names[i]);
             }
-            const int joint = model->actuator_trnid[2 * ids[i]];
+            if (tendon >= 0 && model->tendon_limited[tendon] &&
+                (aux.default_pos[i] < model->tendon_range[2 * tendon] ||
+                    aux.default_pos[i] > model->tendon_range[2 * tendon + 1])) {
+                throw std::runtime_error("[MuJoCo] default_pos 超出 tendon 自身的限位: " + aux.names[i]);
+            }
+            if (tendon < 0) {
+                joints[0].reset_pos = aux.default_pos[i];
+            } else if (!SolveTendonReset(aux.default_pos[i], &joints)) {
+                throw std::runtime_error("[MuJoCo] tendon 在关节限位内达不到 default_pos: " + aux.names[i]);
+            }
             aux_actuator_.push_back(ids[i]);
-            aux_qpos_adr_.push_back(model->jnt_qposadr[joint]);
-            aux_dof_adr_.push_back(model->jnt_dofadr[joint]);
+            aux_joints_.push_back(std::move(joints));
+        }
+        // tendon 重置时改写其全部关节，因此这些关节不能同时由其他执行器定位
+        for (size_t i = 0; i < count; i++) {
+            if (model->actuator_trntype[ids[i]] != mjTRN_TENDON) continue;
+            for (const auto &joint : aux_joints_[i]) {
+                bool shared = std::find(joint_qpos_adr_.begin(), joint_qpos_adr_.end(), joint.qpos_adr) !=
+                    joint_qpos_adr_.end();
+                for (size_t other = 0; other < count; other++) {
+                    if (other == i) continue;
+                    for (const auto &used : aux_joints_[other]) shared |= used.qpos_adr == joint.qpos_adr;
+                }
+                if (shared)
+                    throw std::runtime_error("[MuJoCo] tendon 的关节已被其他执行器使用: " + aux.names[i]);
+            }
         }
         aux_target_ = aux.default_pos;
         std::cout << "[MuJoCo] 附属执行器: " << count << std::endl;
@@ -977,8 +1094,7 @@ public:
         if (tool_) SwitchTool(false, true);
         else SetTool(false);
         // 首先重置所有 qpos：场景带 scene_init 关键帧时取关键帧，否则取模型默认值
-        mju_copy(data->qpos,
-            scene_key_ >= 0 ? model->key_qpos + scene_key_ * model->nq : model->qpos0, model->nq);
+        mju_copy(data->qpos, InitialQpos(), model->nq);
         if (tool_) tool_->ResetPose(data);
 
         // 设置浮动基座位置
@@ -998,7 +1114,12 @@ public:
             data->qpos[joint_qpos_adr_[i]] = config.default_joint_pos[i];
         }
         for (size_t i = 0; i < aux_actuator_.size(); i++) {
-            data->qpos[aux_qpos_adr_[i]] = config.auxiliary.default_pos[i];
+            for (const auto &joint : aux_joints_[i]) data->qpos[joint.qpos_adr] = joint.reset_pos;
+            // 带滤波的位置伺服另存有内部目标，一并恢复，否则重置后仍按旧目标施力
+            const int activation = model->actuator_actadr[aux_actuator_[i]];
+            if (activation >= 0 && IsPositionServo(aux_actuator_[i])) {
+                data->act[activation] = config.auxiliary.default_pos[i];
+            }
         }
         if (!aux_actuator_.empty()) {
             aux_target_ = config.auxiliary.default_pos;
@@ -1167,8 +1288,8 @@ public:
                 data->ctrl[actuator] = aux_target_[i];
             } else {
                 data->ctrl[actuator] =
-                    config.auxiliary.kp[i] * (aux_target_[i] - data->qpos[aux_qpos_adr_[i]]) -
-                    config.auxiliary.kd[i] * data->qvel[aux_dof_adr_[i]];
+                    config.auxiliary.kp[i] * (aux_target_[i] - AuxiliaryPosition(i)) -
+                    config.auxiliary.kd[i] * AuxiliaryVelocity(i);
             }
         }
     }
@@ -1261,8 +1382,8 @@ public:
         state.aux_joint_pos.resize(aux_count);
         state.aux_joint_vel.resize(aux_count);
         for (size_t i = 0; i < aux_count; i++) {
-            state.aux_joint_pos[i] = data->qpos[aux_qpos_adr_[i]];
-            state.aux_joint_vel[i] = data->qvel[aux_dof_adr_[i]];
+            state.aux_joint_pos[i] = AuxiliaryPosition(i);
+            state.aux_joint_vel[i] = AuxiliaryVelocity(i);
         }
 
         if (has_floating_base_) {

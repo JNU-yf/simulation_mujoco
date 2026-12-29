@@ -62,6 +62,9 @@ struct SimControl {
  * 按名字在模型中查找。模型不含其中任何一个时，这组执行器视为不存在：状态为空，
  * 目标被忽略；只含一部分时构造失败。position 执行器直接写入目标位置，
  * motor 执行器按 kp / kd 计算力矩，受执行器自身的 ctrlrange 限制。
+ * 支持关节传动和固定 tendon 传动，后者的位置和速度为 tendon 的长度及其变化率，
+ * 要求执行器为 position 或增益为 1 的 motor，gear 为 1，在关节和 tendon 的限位内能达到 default_pos，
+ * 且各关节不被身体执行器或其他附属执行器使用。
  */
 struct AuxiliaryActuators {
     std::vector<std::string> names;

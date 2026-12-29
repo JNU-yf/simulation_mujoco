@@ -89,6 +89,39 @@ bool CheckServoTool(const std::string &dir, const std::string &temp) {
         s.model->actuator_gainprm[0] == 60.0 && s.data->ctrl[0] == .1;
 }
 
+// The actuator and tendon numbers stay the same, only the definition of the tendon changes.
+bool CheckTendon() {
+    const auto load = [](SceneBundle &s, const std::string &joints, const std::string &params = "") {
+        std::string fingers;
+        for (const char *name : {"left", "right", "spare"}) {
+            fingers += std::string("<body name='") + name + "'><joint name='" + name +
+                "' type='slide'/><geom size='.01' mass='.1' contype='0' conaffinity='0'/></body>";
+        }
+        Load(s, "0", "root", "", fingers, "<tendon><fixed name='grip' " + params + ">" + joints +
+            "</fixed></tendon><actuator><motor name='grip' tendon='grip'/></actuator>");
+    };
+    const auto joint = [](const std::string &name, const std::string &coef) {
+        return "<joint joint='" + name + "' coef='" + coef + "'/>";
+    };
+    const std::string pair = joint("left", ".5") + joint("right", ".5");
+    SceneBundle old, same;
+    load(old, pair);
+    load(same, pair);
+    if (!same.Transfer(old.model, old.data)) return false;
+    for (const auto &changed : {joint("left", ".5") + joint("right", "-.5"),
+            joint("left", ".5") + joint("spare", ".5"), joint("left", ".5")}) {
+        SceneBundle different;
+        load(different, changed);
+        if (different.Transfer(old.model, old.data)) return false;
+    }
+    for (const char *params : {"stiffness='5'", "damping='5'", "frictionloss='5'", "range='-.01 .01'"}) {
+        SceneBundle different;
+        load(different, pair, params);
+        if (different.Transfer(old.model, old.data)) return false;
+    }
+    return true;
+}
+
 bool CheckTool(const std::string &dir) {
     SceneBundle s;
     const std::string path = dir + "/tool_world.xml";
@@ -198,6 +231,10 @@ int main(int argc, char **argv) {
     }
     if (!CheckSupportDirection()) {
         std::cerr << "scene transfer did not preserve the direction of support\n";
+        return 1;
+    }
+    if (!CheckTendon()) {
+        std::cerr << "scene transfer rejected an identical tendon or accepted a changed one\n";
         return 1;
     }
     const auto motor = [](const std::string &params) {
