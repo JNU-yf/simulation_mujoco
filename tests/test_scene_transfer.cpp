@@ -6,7 +6,13 @@
  */
 #include "scene_loader.h"
 
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>  // NOLINT(build/c++17)
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -55,6 +61,34 @@ bool CheckSupportDirection() {
     return below.data->ncon == 1 && reordered.data->ncon == 1 && above.data->ncon == 1 &&
         reordered.Transfer(below.model, below.data) && !above.Transfer(below.model, below.data);
 }
+// Position servos take no torque, so the two models may tune them for different loads.
+bool CheckServoTool(const std::string &dir, const std::string &temp) {
+    // Same scene as tool_world.xml, with a position servo on the first body joint of both models.
+    const auto edit = [&](const std::string &file, const std::string &before, const std::string &after) {
+        std::ifstream in(dir + "/" + file);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const size_t at = text.find(before);
+        if (at == std::string::npos) throw std::runtime_error("unexpected test scene " + file);
+        std::ofstream(temp + "/" + file) << text.replace(at, before.size(), after);
+    };
+    const std::string motor = R"(<motor name="joint_a" joint="joint_a"/>)";
+    const std::string servo = R"(<position name="joint_a" joint="joint_a" kp=)";
+    edit("auxiliary_actuators.xml", motor, servo + "'40'/>");
+    edit("tool_bare.xml", motor, servo + "'60'/>");
+    std::filesystem::copy_file(dir + "/tool_world.xml", temp + "/tool_world.xml");
+    const std::string path = temp + "/tool_world.xml";
+    SceneBundle s;
+    char error[512]{};
+    s.model = mj_loadXML(path.c_str(), nullptr, error, sizeof(error));
+    if (!s.model) throw std::runtime_error(error);
+    s.data = mj_makeData(s.model);
+    s.tool = mujoco_sim::ToolModel::Prepare(path, s.model, s.data);
+    if (!s.tool) return false;
+    s.data->ctrl[0] = .1;
+    return s.model->actuator_gainprm[0] == 40.0 && s.tool->Exchange(s.model, s.data, false) &&
+        s.model->actuator_gainprm[0] == 60.0 && s.data->ctrl[0] == .1;
+}
+
 bool CheckTool(const std::string &dir) {
     SceneBundle s;
     const std::string path = dir + "/tool_world.xml";
@@ -62,6 +96,16 @@ bool CheckTool(const std::string &dir) {
     s.model = mj_loadXML(path.c_str(), nullptr, error, sizeof(error));
     if (!s.model) throw std::runtime_error(error);
     s.data = mj_makeData(s.model);
+    // Both models must drive the body alike, or a torque checked on one is wrong on the other.
+    s.model->actuator_gear[0] = 2.0;
+    bool rejected = false;
+    try {
+        mujoco_sim::ToolModel::Prepare(path, s.model, s.data);
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    s.model->actuator_gear[0] = 1.0;
+    if (!rejected) return false;
     s.tool = mujoco_sim::ToolModel::Prepare(path, s.model, s.data);
     if (!s.tool || !s.tool->Matches(2, {"finger_a", "finger_b"}) ||
         s.tool->Matches(2, {"finger_a", "finger_a"})) return false;
@@ -99,6 +143,19 @@ bool CheckTool(const std::string &dir) {
 int main(int argc, char **argv) {
     if (argc != 2 || !CheckTool(argv[1])) {
         std::cerr << "tool exchange lost shared state or allowed a hand to intersect an object\n";
+        return 1;
+    }
+    char temp[] = "/tmp/mujoco_servo_tool_XXXXXX";
+    if (!mkdtemp(temp)) return 1;
+    bool servo_tool = false;
+    try {
+        servo_tool = CheckServoTool(argv[1], temp);
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+    }
+    std::filesystem::remove_all(temp);
+    if (!servo_tool) {
+        std::cerr << "a tool scene with differently tuned position servos was rejected\n";
         return 1;
     }
     SceneBundle old, level, lower, higher, other;

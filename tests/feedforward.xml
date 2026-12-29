@@ -1,0 +1,33 @@
+<mujoco>
+    <option timestep="0.001" gravity="0 0 0"/>
+    <worldbody>
+        <body pos="0 0 1">
+            <freejoint/>
+            <geom type="sphere" size="0.04" mass="1"/>
+            <body pos="0.1 0 0">
+                <joint name="arm" axis="0 1 0"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+            <body pos="-0.1 0 0">
+                <joint name="geared" axis="0 1 0"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+            <body pos="0 0.1 0">
+                <joint name="servo" axis="0 1 0"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+            <body pos="0 -0.1 0">
+                <joint name="ball" type="ball"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+        </body>
+    </worldbody>
+    <actuator>
+        <!-- The position actuator comes first: the motors on hinges take the output of the joint PD. -->
+        <position joint="servo" kp="10"/>
+        <motor joint="arm" ctrllimited="true" ctrlrange="-3 3"/>
+        <motor joint="geared" gear="2"/>
+        <!-- One input turns two axes, so it does not correspond to one joint torque. -->
+        <motor joint="ball" gear="1 1 0"/>
+    </actuator>
+</mujoco>

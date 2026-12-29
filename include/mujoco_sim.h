@@ -43,12 +43,17 @@ struct SimState {
  */
 struct SimControl {
     bool enable = false;
-    std::vector<double> target_pos;
+    std::vector<double> target_pos;  // 省略的元素保持上一次的目标
     std::vector<double> target_vel;
     std::vector<double> kp;
     std::vector<double> kd;
     // 附属执行器的目标位置，顺序与 AuxiliaryActuators::names 相同；为空时保持上一次目标
     std::vector<double> aux_target_pos;
+    // 关节前馈力矩（旋转关节 Nm，滑动关节为力 N），与 PD 输出相加后受执行器 ctrlrange 限制。
+    // 为空表示零，否则须按身体执行器顺序给出 num_dof 个有限值，不需要前馈的关节填 0。
+    // 非零值只能用于驱动单自由度关节且 gear 为 1 的 motor，否则 SetControl 抛出 std::invalid_argument。
+    // enable 为 false 时忽略
+    std::vector<double> target_torque;
 };
 
 /**
@@ -244,7 +249,9 @@ public:
 
     /**
      * @brief 设置完整的控制指令
-     * @param ctrl 控制指令（包含 enable, target_pos, target_vel, kp, kd，以及可选的 aux_target_pos）
+     * @param ctrl 控制指令（包含 enable, target_pos, target_vel, kp, kd，以及可选的
+     *             target_torque 和 aux_target_pos）
+     * @throws std::invalid_argument enable 为 true 且 target_torque 不合法；此时保持上一次的控制指令
      */
     void SetControl(const SimControl &ctrl);
 

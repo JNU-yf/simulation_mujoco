@@ -1,0 +1,27 @@
+<mujoco>
+    <option timestep="0.001" gravity="0 0 0"/>
+    <worldbody>
+        <body pos="0 0 1">
+            <freejoint/>
+            <geom type="sphere" size="0.04" mass="1"/>
+            <body pos="0.1 0 0">
+                <joint name="j0" axis="0 1 0"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+            <body pos="0.2 0 0">
+                <joint name="j1" axis="0 1 0"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+            <body pos="0.3 0 0">
+                <joint name="j2" axis="0 1 0"/>
+                <geom type="sphere" size="0.02" mass="0.1"/>
+            </body>
+        </body>
+    </worldbody>
+    <actuator>
+        <!-- The motor takes the output of the joint PD. The others take a target position. -->
+        <position joint="j0" kp="10"/>
+        <motor joint="j1"/>
+        <general joint="j2" gainprm="10" biastype="affine" biasprm="0 -8 -1"/>
+    </actuator>
+</mujoco>

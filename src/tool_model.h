@@ -15,6 +15,9 @@
 
 namespace mujoco_sim {
 
+// Whether ctrl of a body actuator is the torque of a single joint axis.
+bool AcceptsJointTorque(const mjModel *model, int actuator);
+
 class ToolModel {
 public:
     static std::unique_ptr<ToolModel> Prepare(const std::string &path, mjModel *full, mjData *state);

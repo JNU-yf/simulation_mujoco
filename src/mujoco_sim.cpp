@@ -8,6 +8,7 @@
 
 #include "mujoco_sim.h"
 #include "scene_loader.h"
+#include "tool_model.h"
 
 #if defined(__riscv)
 // riscv64（K3）：裸 X11 + 老式 GLX 窗口，配合 gl4es 把桌面 GL 翻译到 PowerVR 硬件 GLES；不走 GLFW
@@ -135,6 +136,7 @@ public:
     // 配置
     MujocoConfig config;
     bool has_floating_base_ = false;
+    bool first_takes_position_ = false;
     int base_body_id_ = 1;
     int base_qpos_adr_ = 0;  // 浮动基座 free 关节在 qpos / qvel 中的起点
     int base_dof_adr_ = 0;
@@ -167,8 +169,8 @@ public:
     std::vector<double> target_vel_;
     std::vector<double> current_kp_;
     std::vector<double> current_kd_;
+    std::vector<double> target_torque_;
     bool control_enabled_ = true;
-    bool is_position_actuator_ = false;
 
     // 悬挂控制
     // 键盘输入与物理线程 Step 并发访问悬挂参数。
@@ -423,8 +425,8 @@ public:
         ResolveLayout();
         BindTools(false);
 
-        // 检测执行器类型
-        is_position_actuator_ = (config.num_dof > 0 && model->nu > 0 &&
+        // 整机约定在加载时确定，换装工具后保持不变
+        first_takes_position_ = (config.num_dof > 0 && model->nu > 0 &&
             model->actuator_biastype[0] == mjBIAS_AFFINE);
 
         // 悬挂PD增益（从YAML配置加载，不同机器人可独立配置）
@@ -438,6 +440,7 @@ public:
         target_vel_.assign(config.num_dof, 0.0);
         current_kp_ = config.kp;
         current_kd_ = config.kd;
+        target_torque_.assign(config.num_dof, 0.0);
         control_enabled_ = true;
         SetActuationEnabled(true);
         initial_assist_ = assist;
@@ -1010,6 +1013,7 @@ public:
         target_vel_.assign(config.num_dof, 0.0);
         current_kp_ = config.kp;
         current_kd_ = config.kd;
+        target_torque_.assign(config.num_dof, 0.0);
         control_enabled_ = true;
         SetActuationEnabled(true);
         target_assist_height_ = config.assist_height;
@@ -1081,6 +1085,51 @@ public:
         }
     }
 
+    // 前馈力矩只作用于 ctrl 与关节力矩一一对应的执行器
+    void ValidateTorque(const std::vector<double> &torque) const {
+        if (torque.empty()) return;
+        if (torque.size() != static_cast<size_t>(config.num_dof))
+            throw std::invalid_argument("[MuJoCo] target_torque 大小须与 num_dof 相同");
+        for (int i = 0; i < config.num_dof; i++) {
+            if (!std::isfinite(torque[i]))
+                throw std::invalid_argument("[MuJoCo] target_torque 含非有限值");
+            if (torque[i] == 0.0) continue;
+            if (i >= model->nu || !AcceptsJointTorque(model, i)) {
+                throw std::invalid_argument("[MuJoCo] 第 " + std::to_string(i) +
+                    " 个执行器不是驱动单自由度关节且 gear 为 1 的 motor，不支持前馈力矩");
+            }
+        }
+    }
+
+    // 位置伺服：力 = kp * (ctrl - 位置) - kv * 速度，可带一阶滤波
+    bool IsPositionServo(int actuator) const {
+        const int dynamics = model->actuator_dyntype[actuator];
+        const double gain = model->actuator_gainprm[mjNGAIN * actuator];
+        return model->actuator_gaintype[actuator] == mjGAIN_FIXED &&
+            model->actuator_biastype[actuator] == mjBIAS_AFFINE && gain != 0.0 &&
+            model->actuator_biasprm[mjNBIAS * actuator] == 0.0 &&
+            model->actuator_biasprm[mjNBIAS * actuator + 1] == -gain &&
+            (dynamics == mjDYN_NONE || dynamics == mjDYN_FILTER || dynamics == mjDYN_FILTEREXACT);
+    }
+
+    // motor：力 = gain * ctrl
+    bool IsMotor(int actuator) const {
+        return model->actuator_gaintype[actuator] == mjGAIN_FIXED &&
+            model->actuator_biastype[actuator] == mjBIAS_NONE && model->actuator_dyntype[actuator] == mjDYN_NONE;
+    }
+
+    // 身体执行器的 ctrl 是目标位置还是由 PD 算出的控制量
+    bool TakesTargetPosition(int actuator) const {
+        // 单轴 PD 只对铰链和滑动关节有意义
+        const int type = model->jnt_type[model->actuator_trnid[2 * actuator]];
+        if (type == mjJNT_HINGE || type == mjJNT_SLIDE) {
+            if (IsPositionServo(actuator)) return true;
+            if (IsMotor(actuator)) return false;
+        }
+        // 其他类型和球关节沿用整机约定，由加载时的第一个执行器决定
+        return first_takes_position_;
+    }
+
     void ApplyControl() {
         if (!control_enabled_) {
             // 掉电语义：完全关闭 actuator 力（兼容 position actuator）
@@ -1099,15 +1148,15 @@ public:
             const int qpos_adr = joint_qpos_adr_[i];
             const int qvel_adr = joint_dof_adr_[i];
 
-            if (is_position_actuator_) {
+            if (TakesTargetPosition(i)) {
                 data->ctrl[i] = target_pos_[i];
             } else if (static_cast<int>(current_kp_.size()) > i &&
                 static_cast<int>(current_kd_.size()) > i) {
                 double pos_error = target_pos_[i] - data->qpos[qpos_adr];
                 double vel_error = target_vel_[i] - data->qvel[qvel_adr];
-                data->ctrl[i] = current_kp_[i] * pos_error + current_kd_[i] * vel_error;
+                data->ctrl[i] = current_kp_[i] * pos_error + current_kd_[i] * vel_error + target_torque_[i];
             } else {
-                data->ctrl[i] = 0.0;  // kp/kd 未配置时关节被动（assist 兜底）
+                data->ctrl[i] = target_torque_[i];  // kp/kd 未配置时只有前馈，默认被动（assist 兜底）
             }
         }
 
@@ -1473,6 +1522,7 @@ SimState Simulator::GetState() const {
 }
 
 void Simulator::SetControl(const SimControl &ctrl) {
+    if (ctrl.enable) impl_->ValidateTorque(ctrl.target_torque);
     impl_->control_enabled_ = ctrl.enable;
     if (impl_->tool_) {
         const bool requested = ctrl.enable && !ctrl.aux_target_pos.empty() &&
@@ -1490,10 +1540,15 @@ void Simulator::SetControl(const SimControl &ctrl) {
     if (!impl_->control_enabled_)
         return;
 
-    impl_->target_pos_ = ctrl.target_pos;
+    // 省略的目标位置保持上一次的值，位置伺服和 PD 总有目标可用
+    std::copy_n(ctrl.target_pos.begin(), std::min(ctrl.target_pos.size(), impl_->target_pos_.size()),
+        impl_->target_pos_.begin());
     impl_->target_vel_ = ctrl.target_vel;
+    impl_->target_vel_.resize(impl_->config.num_dof, 0.0);  // 省略的目标速度按零处理
     impl_->current_kp_ = ctrl.kp;
     impl_->current_kd_ = ctrl.kd;
+    impl_->target_torque_ = ctrl.target_torque;
+    impl_->target_torque_.resize(impl_->config.num_dof, 0.0);
     // 附属目标大小不符或模型不含附属执行器时保持上一次目标
     if (!impl_->aux_target_.empty() && ctrl.aux_target_pos.size() == impl_->aux_target_.size()) {
         impl_->aux_target_ = ctrl.aux_target_pos;

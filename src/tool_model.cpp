@@ -56,6 +56,15 @@ ToolModel::~ToolModel() {
     if (other_) mj_deleteModel(other_);
 }
 
+bool AcceptsJointTorque(const mjModel *model, int actuator) {
+    if (model->actuator_trntype[actuator] != mjTRN_JOINT) return false;
+    // Ball and free joints spread one input over several axes.
+    const int type = model->jnt_type[model->actuator_trnid[2*actuator]];
+    return (type == mjJNT_HINGE || type == mjJNT_SLIDE) && model->actuator_dyntype[actuator] == mjDYN_NONE &&
+        model->actuator_gaintype[actuator] == mjGAIN_FIXED && model->actuator_gainprm[mjNGAIN*actuator] == 1.0 &&
+        model->actuator_biastype[actuator] == mjBIAS_NONE && model->actuator_gear[6*actuator] == 1.0;
+}
+
 std::unique_ptr<ToolModel> ToolModel::Prepare(const std::string &path, mjModel *full, mjData *state) {
     const int marker = mj_name2id(full, mjOBJ_TEXT, "detachable_tool");
     if (marker < 0) return nullptr;
@@ -81,6 +90,9 @@ std::unique_ptr<ToolModel> ToolModel::Prepare(const std::string &path, mjModel *
         const char *joint = mj_id2name(bare, mjOBJ_JOINT, bare->actuator_trnid[2*i]);
         if (!joint || mj_name2id(full, mjOBJ_JOINT, joint) != full->actuator_trnid[2*i])
             throw std::runtime_error("detachable tool remapped a body actuator");
+        // A command validated against one model may be applied to the other.
+        if (AcceptsJointTorque(bare, i) != AcceptsJointTorque(full, i))
+            throw std::runtime_error("detachable tool changed the torque input of a body actuator");
     }
     pair->bare_nu_ = bare->nu;
     bare->opt.timestep = full->opt.timestep;

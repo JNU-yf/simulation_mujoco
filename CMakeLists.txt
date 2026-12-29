@@ -96,6 +96,12 @@ if(BUILD_TESTING)
     add_test(NAME mujoco_auxiliary_actuators
         COMMAND test_mujoco_auxiliary_actuators ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     set_tests_properties(mujoco_auxiliary_actuators PROPERTIES TIMEOUT 30)
+    # Headless: joint torque feedforward on top of the joint PD.
+    add_executable(test_mujoco_feedforward tests/test_feedforward.cpp)
+    target_link_libraries(test_mujoco_feedforward PRIVATE mujoco_sim)
+    add_test(NAME mujoco_feedforward
+        COMMAND test_mujoco_feedforward ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    set_tests_properties(mujoco_feedforward PROPERTIES TIMEOUT 30)
     # Headless: per-scene simulator parameters, hang assist among heavy scene bodies.
     add_executable(test_mujoco_scene_settings tests/test_scene_settings.cpp)
     target_link_libraries(test_mujoco_scene_settings PRIVATE mujoco_sim)

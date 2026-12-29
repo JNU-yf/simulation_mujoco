@@ -156,11 +156,12 @@ PC 构建另提供无需显示器的 CTest `mujoco_render_threading`，检查绘
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `enable` | `bool` | 是否启用控制（false 时关节松力） |
-| `target_pos` | `std::vector<double>` | 目标关节位置 |
-| `target_vel` | `std::vector<double>` | 目标关节速度 |
+| `target_pos` | `std::vector<double>` | 目标关节位置，省略时保持上一次的目标 |
+| `target_vel` | `std::vector<double>` | 目标关节速度，省略时按零处理 |
 | `kp` | `std::vector<double>` | 各关节 PD 刚度 |
 | `kd` | `std::vector<double>` | 各关节 PD 阻尼 |
 | `aux_target_pos` | `std::vector<double>` | 附属执行器的目标位置，顺序同 `AuxiliaryActuators::names`。默认空值保持原目标，启用下述换装时空值收回工具 |
+| `target_torque` | `std::vector<double>` | 关节前馈力矩（旋转关节 Nm，滑动关节为力 N），与 PD 输出相加后受执行器 `ctrlrange` 限制。为空表示零，否则须按身体执行器顺序给出 `num_dof` 个有限值，不需要前馈的关节填 0。非零值要求执行器是驱动单自由度关节且 `gear` 为 1 的 `motor`，否则 `SetControl` 抛出 `std::invalid_argument` 并保持上一次的指令。`enable=false` 时忽略该字段，断电指令总能生效 |
 
 **`AuxiliaryActuators`** — 身体 `num_dof` 个关节之外的执行器：
 
@@ -240,7 +241,7 @@ using StepFn = std::function<std::optional<SimControl>(const SimState &)>;
 6. **附属执行器**：按 `names` 在模型中查找，须排在身体执行器之后并采用关节传动。模型一个都不含时这组执行器视为不存在（状态为空、目标被忽略），同一份机型配置可以配不带手的场景；只含一部分时构造失败。`enable=false` 时附属执行器同样松力。
    - 场景可通过 geom 名称前缀选择换装功能。`aux_idle_` 表示空闲几何，`aux_active_` 表示工具几何。启用控制且提供整组附属目标时显示工具，目标为空或关闭控制时恢复空闲外观并将工具目标置回默认值。无前缀的几何保持原样。
    - 只设置几何前缀时，两套几何共用一个物理模型。非当前组关闭碰撞和显示，当前组恢复原有掩码和透明度。
-   - 若机器人 XML 声明 `<custom><text name="detachable_tool" data="equipped.xml bare.xml"/></custom>`，场景须通过 `include` 引入第一个文件，两个文件都放在场景目录。加载时用同一场景分别编译带工具和普通机器人。两者的身体执行器名称、顺序和传动关节须一致，共享关节和场景约束须具名。工具使用独立关节和排在最后的附属执行器。
+   - 若机器人 XML 声明 `<custom><text name="detachable_tool" data="equipped.xml bare.xml"/></custom>`，场景须通过 `include` 引入第一个文件，两个文件都放在场景目录。加载时用同一场景分别编译带工具和普通机器人。两者的身体执行器名称、顺序、传动关节以及是否支持前馈力矩须一致，共享关节和场景约束须具名。工具使用独立关节和排在最后的附属执行器。
    - 运行时只对当前物理模型步进。换装按关节名称迁移位置、速度、求解器初值、场景约束开关，保留时间和身体控制量。基座移动过快或工具会与外物重叠时推迟安装，工具仍有外部接触时推迟卸下。观察回调中的 `model/data` 代表实际物理模型，窗口和相机可使用固定布局的 `visual_model/visual_data` 及 `geom_alpha`。
    - 物理循环落后超过两个步长时重新安排下次唤醒，避免切回轻量场景后加速追赶。仿真步长不变，不丢弃物理步。
    - 换装场景与普通场景之间可以热切换。须先卸下工具，机器人须处在相同支撑面。此时仅迁移机器人，允许机器人关节之后有独立的被动家具关节和自由物体。
